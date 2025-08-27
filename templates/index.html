@@ -1,0 +1,458 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Acoustic Environment Optimizer</title>
+    <style>
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            max-width: 800px;
+            margin: 0 auto;
+            padding: 20px;
+            background-color: #f0f2f5;
+        }
+
+        .container {
+            background: white;
+            padding: 30px;
+            border-radius: 12px;
+            box-shadow: 0 2px 10px rgba(0,0,0,0.1);
+        }
+
+        h1 {
+            color: #2c3e50;
+            text-align: center;
+            margin-bottom: 30px;
+        }
+
+        .upload-section {
+            border: 2px dashed #3498db;
+            border-radius: 8px;
+            padding: 20px;
+            text-align: center;
+            margin-bottom: 25px;
+        }
+
+        .button-group {
+            display: flex;
+            gap: 10px;
+            justify-content: center;
+            margin-top: 20px;
+        }
+
+        button {
+            background: #3498db;
+            color: white;
+            border: none;
+            padding: 12px 24px;
+            border-radius: 6px;
+            cursor: pointer;
+            transition: background 0.3s ease;
+        }
+
+        button:hover {
+            background: #2980b9;
+        }
+
+        button:disabled {
+            background: #bdc3c7;
+            cursor: not-allowed;
+        }
+
+        .results {
+            margin-top: 30px;
+            display: none;
+        }
+
+        .metric {
+            background: #f8f9fa;
+            padding: 15px;
+            border-radius: 8px;
+            margin-bottom: 15px;
+        }
+
+        .suggestions {
+            margin-top: 20px;
+            padding: 15px;
+            background: #e8f4fd;
+            border-radius: 8px;
+        }
+
+        .error {
+            color: #e74c3c;
+            padding: 10px;
+            margin: 10px 0;
+            display: none;
+        }
+
+        #audio-visual {
+            margin: 20px 0;
+            height: 80px;
+        }
+
+        .logo {
+            display: block;
+            margin: 50px auto 0;
+            width: 400px;
+        }
+
+        @media (max-width: 600px) {
+            .button-group {
+                flex-direction: column;
+            }
+            .logo {
+                width: 100%;
+            }
+        }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <img src="{{ url_for('static', filename='Logo.png') }}" alt="AcoustiTune Logo" class="logo">
+    <h1></h1>
+
+    <div id="loadingOverlay" style="display: none;">
+        <div style="
+            position: fixed;
+            top: 0; left: 0;
+            width: 100%; height: 100%;
+            background-color: rgba(255,255,255,0.8);
+            z-index: 9999;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+        ">
+            <img src="{{ url_for('static', filename='loading.gif') }}" alt="Loading..." style="width: 120px;">
+        </div>
+    </div>
+
+    <label for="micSelect">Choose Microphone:</label>
+    <select id="micSelect" style="margin-top: 10px; margin-bottom: 20px; display: block;"></select>
+
+    <div class="upload-section">
+        <div id="record-controls">
+            <button id="startRecord" onclick="startRecording()">Start Recording</button>
+            <button id="stopRecord" onclick="stopRecording()" disabled>Stop & Analyze</button>
+        </div>
+        <p id="countdownTimer" style="font-weight: bold; font-size: 18px; margin-top: 10px;">Recording Time Left: 30s</p>
+        <canvas id="audio-visual" width="700" height="80" style="width: 100%; background: #fff; border-radius: 8px;"></canvas>
+    </div>
+
+    <div class="error" id="errorMessage"></div>
+
+    <div class="results" id="resultsSection">
+        <h2>Analysis Results</h2>
+        <div class="metric">
+            <strong>SNR:</strong> <span id="snr">-</span> dB
+        </div>
+        <div class="metric">
+            <strong>Reverberation (RT60):</strong> <span id="rt60">-</span> s
+        </div>
+        <div class="metric">
+            <strong>Noise Level:</strong> <span id="noiseDb">-</span> dB
+        </div>
+
+        <div class="metric">
+            <h3>Optimized Results</h3>
+            <strong>Gain:</strong> <span id="gain">-</span> dB<br>
+            <strong>Compression:</strong> <span id="compression">-</span><br>
+            <strong>Gate:</strong> <span id="gate">-</span>
+        </div>
+
+        <div class="metric">
+            <h3>Equalizer Adjustments</h3>
+            <strong>Low:</strong> <span id="eqLow">-</span> dB<br>
+            <strong>Mid:</strong> <span id="eqMid">-</span> dB<br>
+            <strong>High:</strong> <span id="eqHigh">-</span> dB
+        </div>
+
+        <div class="suggestions">
+            <h3>Optimization Suggestions</h3>
+            <ul id="suggestionsList"></ul>
+        </div>
+
+        <!-- New Additional Recommendations -->
+        <div class="metric">
+            <h3>Additional Recommendations</h3>
+            <strong>7-Band GEQ:</strong> <span id="geq">-</span><br>
+            <canvas id="geqChart" width="400" height="200"></canvas><br>
+            <strong>Frequency (Hz):</strong> <span id="frequencyHz">-</span><br>
+            <strong>AUX:</strong> <span id="aux">-</span><br>
+            <strong>Effects (FX):</strong> <span id="fx">-</span><br>
+            <strong>PAN:</strong> <span id="pan">-</span>
+        </div>
+    </div>
+</div>
+
+<script>
+    let countdownInterval;
+    let recordingTimeout;
+    let mediaRecorder;
+    let audioChunks = [];
+    let analyser, dataArray, animationId, sourceNode;
+    const audioContext = new (window.AudioContext || window.webkitAudioContext)();
+    const canvas = document.getElementById('audio-visual');
+    const canvasCtx = canvas.getContext('2d');
+
+    async function listMicrophones() {
+        try {
+            const devices = await navigator.mediaDevices.enumerateDevices();
+            const micSelect = document.getElementById('micSelect');
+            micSelect.innerHTML = '';
+
+            const audioInputs = devices.filter(device => device.kind === 'audioinput');
+            audioInputs.forEach((device, index) => {
+                const option = document.createElement('option');
+                option.value = device.deviceId;
+                option.textContent = device.label || `Microphone ${index + 1}`;
+                micSelect.appendChild(option);
+            });
+        } catch (err) {
+            showError('Could not list audio devices.');
+        }
+    }
+
+    async function startRecording() {
+        clearResults();
+        document.getElementById('errorMessage').style.display = 'none';
+        await audioContext.resume();
+
+        const selectedDeviceId = document.getElementById('micSelect').value;
+
+        try {
+            const stream = await navigator.mediaDevices.getUserMedia({
+                audio: { deviceId: selectedDeviceId ? { exact: selectedDeviceId } : undefined }
+            });
+
+            mediaRecorder = new MediaRecorder(stream);
+            audioChunks = [];
+
+            mediaRecorder.ondataavailable = event => audioChunks.push(event.data);
+            mediaRecorder.onstop = () => {
+                cancelAnimationFrame(animationId);
+                processRecording();
+            };
+
+            mediaRecorder.start();
+
+            sourceNode = audioContext.createMediaStreamSource(stream);
+            analyser = audioContext.createAnalyser();
+            analyser.fftSize = 2048;
+            dataArray = new Uint8Array(analyser.fftSize);
+            sourceNode.connect(analyser);
+            drawWaveform();
+
+            document.getElementById('startRecord').disabled = true;
+            document.getElementById('stopRecord').disabled = false;
+
+            let timeLeft = 30;
+            document.getElementById('countdownTimer').textContent = `Recording Time Left: ${timeLeft}s`;
+            countdownInterval = setInterval(() => {
+                timeLeft--;
+                document.getElementById('countdownTimer').textContent = `Recording Time Left: ${timeLeft}s`;
+                if (timeLeft <= 0) clearInterval(countdownInterval);
+            }, 1000);
+
+            recordingTimeout = setTimeout(() => {
+                if (mediaRecorder && mediaRecorder.state === "recording") {
+                    mediaRecorder.stop();
+                    document.getElementById('startRecord').disabled = false;
+                    document.getElementById('stopRecord').disabled = true;
+                }
+            }, 30000);
+
+        } catch (err) {
+            showError('Microphone access required or selected device not available.');
+        }
+    }
+
+    function drawWaveform() {
+        animationId = requestAnimationFrame(drawWaveform);
+        analyser.getByteTimeDomainData(dataArray);
+
+        canvasCtx.fillStyle = '#ffffff';
+        canvasCtx.fillRect(0, 0, canvas.width, canvas.height);
+
+        canvasCtx.lineWidth = 2;
+        canvasCtx.strokeStyle = '#3498db';
+        canvasCtx.beginPath();
+
+        const sliceWidth = canvas.width / dataArray.length;
+        let x = 0;
+        for (let i = 0; i < dataArray.length; i++) {
+            const v = dataArray[i] / 128.0;
+            const y = (v * canvas.height) / 2;
+            i === 0 ? canvasCtx.moveTo(x, y) : canvasCtx.lineTo(x, y);
+            x += sliceWidth;
+        }
+        canvasCtx.lineTo(canvas.width, canvas.height / 2);
+        canvasCtx.stroke();
+    }
+
+    function stopRecording() {
+        if (mediaRecorder && mediaRecorder.state === 'recording') {
+            clearTimeout(recordingTimeout);
+            clearInterval(countdownInterval);
+            document.getElementById('countdownTimer').textContent = 'Recording Time Left: 30s';
+            mediaRecorder.stop();
+            document.getElementById('startRecord').disabled = false;
+            document.getElementById('stopRecord').disabled = true;
+        }
+    }
+
+    async function processRecording() {
+        const audioBlob = new Blob(audioChunks, { type: 'audio/wav' });
+        audioChunks = [];
+        await analyzeAudio(audioBlob);
+    }
+
+    async function analyzeAudio(audioBlob) {
+        try {
+            document.getElementById('errorMessage').style.display = 'none';
+            document.getElementById('loadingOverlay').style.display = 'block';
+
+            const formData = new FormData();
+            formData.append('audio', audioBlob, 'recording.wav');
+
+            const response = await fetch('/analyze', {
+                method: 'POST',
+                body: formData
+            });
+
+            if (!response.ok) throw new Error(await response.text());
+            const results = await response.json();
+            displayResults(results);
+
+        } catch (err) {
+            showError(err.message || 'Analysis failed');
+        } finally {
+            document.getElementById('loadingOverlay').style.display = 'none';
+        }
+    }
+
+    function displayResults(data) {
+        document.getElementById('resultsSection').style.display = 'block';
+        document.getElementById('snr').textContent = data.snr;
+        document.getElementById('rt60').textContent = data.rt60;
+        document.getElementById('noiseDb').textContent = data.noise_db;
+
+        document.getElementById('gain').textContent = data.optimized_results.gain || '-';
+        document.getElementById('compression').textContent = data.optimized_results.compression || '-';
+        document.getElementById('gate').textContent = data.optimized_results.gate || '-';
+
+        document.getElementById('eqLow').textContent = data.equalizer.low || '-';
+        document.getElementById('eqMid').textContent = data.equalizer.mid || '-';
+        document.getElementById('eqHigh').textContent = data.equalizer.high || '-';
+
+        const suggestionsList = document.getElementById('suggestionsList');
+        suggestionsList.innerHTML = (data.suggestions || []).map(s => `<li>${s}</li>`).join('');
+
+        // NEW FIELDS
+        const geqObj = data.equalizer.graphic_7_band || {};
+        const geqLabels = Object.keys(geqObj);
+        const geqValues = Object.values(geqObj);
+
+        // Update text display
+        const geqString = geqLabels.map((band, i) => `${band}: ${geqValues[i]}dB`).join(', ');
+        document.getElementById('geq').textContent = geqString || '-';
+
+        // Draw GEQ bar chart
+        const ctx = document.getElementById('geqChart').getContext('2d');
+        if (window.geqChartInstance) {
+            window.geqChartInstance.destroy(); // Destroy old chart before creating a new one
+        }
+        window.geqChartInstance = new Chart(ctx, {
+            type: 'bar',
+            data: {
+                labels: geqLabels,
+                datasets: [{
+                    label: '7-Band GEQ (dB)',
+                    data: geqValues,
+                    backgroundColor: 'rgba(52, 152, 219, 0.6)',
+                    borderColor: 'rgba(52, 152, 219, 1)',
+                    borderWidth: 1
+                }]
+            },
+            options: {
+                scales: {
+                    y: {
+                        beginAtZero: true,
+                        title: {
+                            display: true,
+                            text: 'Gain (dB)'
+                        }
+                    },
+                    x: {
+                        title: {
+                            display: true,
+                            text: 'Band'
+                        }
+                    }
+                },
+                responsive: true,
+                plugins: {
+                    legend: {
+                        display: false
+                    },
+                    tooltip: {
+                        callbacks: {
+                            label: ctx => `${ctx.parsed.y} dB`
+                        }
+                    }
+                }
+            }
+        });
+
+
+
+
+            document.getElementById('frequencyHz').textContent = data.optimized_results?.dominant_frequency_hz || '-';
+            document.getElementById('aux').textContent = data.optimized_results?.aux || '-';
+            document.getElementById('fx').textContent = data.optimized_results?.fx || '-';
+            document.getElementById('pan').textContent = data.optimized_results?.pan || '-';
+
+            }
+
+            function showError(message) {
+                const errorDiv = document.getElementById('errorMessage');
+                errorDiv.textContent = message;
+                errorDiv.style.display = 'block';
+            }
+
+    function clearResults() {
+        document.getElementById('resultsSection').style.display = 'none';
+        document.getElementById('snr').textContent = '-';
+        document.getElementById('rt60').textContent = '-';
+        document.getElementById('noiseDb').textContent = '-';
+
+        document.getElementById('gain').textContent = '-';
+        document.getElementById('compression').textContent = '-';
+        document.getElementById('gate').textContent = '-';
+
+        document.getElementById('eqLow').textContent = '-';
+        document.getElementById('eqMid').textContent = '-';
+        document.getElementById('eqHigh').textContent = '-';
+
+        document.getElementById('geq').textContent = '-';
+        document.getElementById('frequencyHz').textContent = '-';
+        document.getElementById('aux').textContent = '-';
+        document.getElementById('fx').textContent = '-';
+        document.getElementById('pan').textContent = '-';
+
+        document.getElementById('suggestionsList').innerHTML = '';
+    }
+
+    window.onload = () => {
+        navigator.mediaDevices.getUserMedia({ audio: true })
+            .then(listMicrophones)
+            .catch(err => showError('Permission required to list microphones.'));
+    };
+</script>
+
+<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+
+
+</body>
+</html>
